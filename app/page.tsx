@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
 import { onAuthStateChanged, signInWithPopup, signOut } from "firebase/auth";
 import { collection, deleteDoc, doc, getDocs, orderBy, query, serverTimestamp, setDoc } from "firebase/firestore";
@@ -34,6 +34,7 @@ export default function Home() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [saved, setSaved] = useState(false);
+  const runPanelRef = useRef<HTMLElement>(null);
 
   useEffect(() => onAuthStateChanged(auth, async (currentUser) => {
     setUser(currentUser);
@@ -60,6 +61,12 @@ export default function Home() {
       });
     }, 90);
     return () => window.clearInterval(timer);
+  }, [stage]);
+
+  useEffect(() => {
+    if (stage === "idle") return;
+    const frame = window.requestAnimationFrame(() => runPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+    return () => window.cancelAnimationFrame(frame);
   }, [stage]);
 
   useEffect(() => {
@@ -134,7 +141,7 @@ export default function Home() {
             <label>PROJECT / IDEA TITLE<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Autonomous Innovation Router" required /></label>
             <label>PROBLEM & PROPOSED SOLUTION<textarea value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Describe the problem, your proposed solution, target users, and important constraints..." required /></label>
             <div className="form-row"><label>TARGET USERS<input placeholder="Early-stage builders" /></label><label>CONSTRAINTS<input placeholder="Optional" /></label></div>
-            <button className="primary" type="submit">BEGIN EVIDENCE ASSESSMENT <span>↗</span></button>
+            <button className="primary" type="submit">{stage === "idle" ? "BEGIN EVIDENCE ASSESSMENT" : stage === "payment" ? "CONTINUE TO PAYMENT BELOW" : stage === "running" ? "ASSESSMENT IN PROGRESS" : "ASSESSMENT COMPLETE"} <span>↓</span></button>
             <p className="price-note">Protected by x402 · 0.10 USDC · Algorand TestNet</p>
           </form>
 
@@ -153,7 +160,7 @@ export default function Home() {
       </section>
 
       {stage !== "idle" && (
-        <section className="run-card" aria-live="polite">
+        <section className="run-card" ref={runPanelRef} aria-live="polite">
           {stage === "payment" && <div className="payment-state"><div><span className="tag">HTTP 402</span><h2>Payment required</h2><p>Approve 0.10 TestNet USDC to admit this assessment. The payment is verified and settled by the GoPlausible facilitator.</p></div><button className="wallet" onClick={approvePayment}>CONNECT & APPROVE <span>→</span></button></div>}
           {stage === "running" && <div className="running-state"><div className="run-top"><span>ASSESSMENT IN PROGRESS</span><b>{progress}%</b></div><div className="progress"><span style={{ width: `${progress}%` }} /></div><p>{progress < 28 ? "Verifying settlement and planning capabilities…" : progress < 72 ? "Wave 1 agents collecting and validating evidence…" : "Wave 2 resolving gaps and computing deterministic verdict…"}</p></div>}
           {stage === "complete" && <Report title={title} />}
