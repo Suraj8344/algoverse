@@ -116,7 +116,7 @@ export default function Home() {
     <main>
       <nav className="nav">
         <a className="brand" href="#top" aria-label="Veridex home"><span className="brand-mark">V</span><span>VERIDEX</span></a>
-        <div className="nav-center"><a href="#assessment">Assessment</a><a href="#registry">Service registry</a><a href="#evidence">Evidence</a></div>
+        <div className="nav-center"><a href="#assessment">Assessment</a><a href="#history">History</a><a href="#registry">Service registry</a><a href="#evidence">Evidence</a></div>
         <div className="nav-actions">
           <div className="network"><span className="pulse" /> ALGORAND TESTNET</div>
           {authReady && (user ? <div className="account"><button className="account-button" onClick={() => setHistoryOpen(!historyOpen)}>{user.photoURL ? <img src={user.photoURL} alt="" referrerPolicy="no-referrer" /> : <span>{user.displayName?.[0] ?? "U"}</span>}<b>{user.displayName?.split(" ")[0] ?? "Account"}</b><i>{history.length}</i></button><button className="signout" onClick={logout}>SIGN OUT</button></div> : <button className="google-button" onClick={login}><span>G</span> SIGN IN WITH GOOGLE</button>)}
@@ -168,6 +168,11 @@ export default function Home() {
       )}
 
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice("")} aria-label="Dismiss">×</button></div>}
+
+      <section className="history-section" id="history">
+        <div className="section-label"><span>02 / ASSESSMENT HISTORY</span><span>{user ? `${history.length} SAVED` : "ACCOUNT REQUIRED"}</span></div>
+        {!authReady ? <p className="history-loading">Loading your account…</p> : !user ? <div className="history-signin"><div><h2>Your decisions, always available.</h2><p>Sign in to securely save, revisit, and manage every innovation assessment.</p></div><button className="google-button" onClick={login}><span>G</span> SIGN IN WITH GOOGLE</button></div> : history.length === 0 ? <div className="history-empty"><span>00</span><div><h2>No assessments yet</h2><p>Complete your first evidence assessment and it will be saved here automatically.</p></div><a href="#assessment">START AN ASSESSMENT ↓</a></div> : <div className="history-grid">{history.map((item, index) => <article className="history-card" key={item.id}><div className="history-card-top"><span>{String(index + 1).padStart(2, "0")}</span><em className={`history-verdict ${item.verdict.toLowerCase()}`}>{item.verdict}</em></div><h3>{item.title}</h3><p>{item.idea}</p><div className="history-score"><strong>{item.score}</strong><span>/ 100<br />OVERALL SCORE</span></div><div className="history-card-actions"><button onClick={() => openSaved(item)}>OPEN REPORT ↗</button><button onClick={() => removeSaved(item.id)} aria-label={`Delete ${item.title}`}>DELETE</button></div><small>{item.createdAt?.toDate ? item.createdAt.toDate().toLocaleString() : "Saved just now"}</small></article>)}</div>}
+      </section>
 
       <section className="principles" id="evidence">
         <div><span>01</span><h3>Pay for outcomes</h3><p>HTTP-native x402 payments unlock a complete assessment, not raw model tokens.</p></div>
