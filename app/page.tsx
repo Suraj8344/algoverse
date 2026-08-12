@@ -171,7 +171,7 @@ export default function Home() {
         <div className="workspace-grid">
           <form className="idea-form" onSubmit={submit}>
             <label>PROJECT / IDEA TITLE<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Autonomous Innovation Router" required /></label>
-            <label>PROBLEM & PROPOSED SOLUTION<textarea value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Describe the problem, your proposed solution, target users, and important constraints..." required /></label>
+            <label>PROBLEM & PROPOSED SOLUTION<textarea value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Describe the problem, your proposed solution, target users, and important constraints..." minLength={80} required /></label>
             <div className="form-row"><label>TARGET USERS<input value={targetUsers} onChange={(e) => setTargetUsers(e.target.value)} placeholder="Early-stage builders" /></label><label>CONSTRAINTS<input value={constraints} onChange={(e) => setConstraints(e.target.value)} placeholder="Optional" /></label></div>
             <button className="primary" type="submit">{stage === "idle" ? "BEGIN EVIDENCE ASSESSMENT" : stage === "payment" ? "CONTINUE TO PAYMENT BELOW" : stage === "running" ? "ASSESSMENT IN PROGRESS" : "ASSESSMENT COMPLETE"} <span>↓</span></button>
             <p className="price-note">Protected by x402 · 0.10 USDC · Algorand TestNet</p>

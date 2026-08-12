@@ -60,6 +60,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json() as { title?: string; idea?: string; targetUsers?: string; constraints?: string };
     if (!body.title?.trim() || !body.idea?.trim()) return Response.json({ error: "Title and idea are required." }, { status: 400 });
+    if (body.idea.trim().length < 80) return Response.json({ error: "Describe the problem, proposed solution, and intended users in at least 80 characters before assessment." }, { status: 422 });
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) return Response.json({ error: "OpenRouter is not configured yet." }, { status: 503 });
     const query = `${body.title}. ${body.idea}`;
