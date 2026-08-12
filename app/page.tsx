@@ -1,8 +1,13 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import type { User } from "firebase/auth";
+import { onAuthStateChanged, signInWithPopup, signOut } from "firebase/auth";
+import { collection, deleteDoc, doc, getDocs, orderBy, query, serverTimestamp, setDoc } from "firebase/firestore";
+import { auth, db, googleProvider } from "../lib/firebase";
 
 type Stage = "idle" | "payment" | "running" | "complete";
+type SavedAssessment = { id: string; title: string; idea: string; verdict: string; score: number; createdAt?: { toDate(): Date } };
 
 const evidence = [
   { agent: "Research", score: 78, confidence: "High", finding: "Growing demand for auditable pre-development validation workflows.", source: "Semantic Scholar", color: "cyan" },
@@ -23,6 +28,24 @@ export default function Home() {
   const [progress, setProgress] = useState(0);
   const [idea, setIdea] = useState("");
   const [title, setTitle] = useState("");
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [history, setHistory] = useState<SavedAssessment[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => onAuthStateChanged(auth, async (currentUser) => {
+    setUser(currentUser);
+    setAuthReady(true);
+    if (currentUser) {
+      await setDoc(doc(db, "users", currentUser.uid), {
+        displayName: currentUser.displayName ?? "", email: currentUser.email ?? "",
+        photoURL: currentUser.photoURL ?? "", lastSeenAt: serverTimestamp(),
+      }, { merge: true });
+      await loadHistory(currentUser.uid);
+    } else { setHistory([]); setHistoryOpen(false); }
+  }), []);
 
   useEffect(() => {
     if (stage !== "running") return;
@@ -39,9 +62,41 @@ export default function Home() {
     return () => window.clearInterval(timer);
   }, [stage]);
 
+  useEffect(() => {
+    if (stage !== "complete" || !user || saved) return;
+    const save = async () => {
+      const assessmentRef = doc(collection(db, "users", user.uid, "assessments"));
+      await setDoc(assessmentRef, { title, idea, verdict: "PROCEED", score: 76, createdAt: serverTimestamp(), evidence, activity });
+      setSaved(true); setNotice("Assessment saved to your private history.");
+      await loadHistory(user.uid);
+    };
+    save().catch(() => setNotice("The report completed, but Firestore could not save it. Check your database rules."));
+  }, [stage, user, saved, title, idea]);
+
+  async function loadHistory(uid: string) {
+    const snapshot = await getDocs(query(collection(db, "users", uid, "assessments"), orderBy("createdAt", "desc")));
+    setHistory(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as SavedAssessment)));
+  }
+
+  async function login() {
+    setNotice("");
+    try { await signInWithPopup(auth, googleProvider); }
+    catch { setNotice("Google sign-in was cancelled or blocked. Allow pop-ups and try again."); }
+  }
+
+  async function logout() { await signOut(auth); setStage("idle"); setNotice(""); }
+  function openSaved(item: SavedAssessment) { setTitle(item.title); setIdea(item.idea); setStage("complete"); setSaved(true); setHistoryOpen(false); }
+  async function removeSaved(id: string) {
+    if (!user) return;
+    await deleteDoc(doc(db, "users", user.uid, "assessments", id));
+    await loadHistory(user.uid);
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (!user) { setNotice("Sign in with Google to run and save an assessment."); login(); return; }
     if (!title.trim() || !idea.trim()) return;
+    setSaved(false);
     setStage("payment");
   }
 
@@ -55,8 +110,13 @@ export default function Home() {
       <nav className="nav">
         <a className="brand" href="#top" aria-label="Veridex home"><span className="brand-mark">V</span><span>VERIDEX</span></a>
         <div className="nav-center"><a href="#assessment">Assessment</a><a href="#registry">Service registry</a><a href="#evidence">Evidence</a></div>
-        <div className="network"><span className="pulse" /> ALGORAND TESTNET</div>
+        <div className="nav-actions">
+          <div className="network"><span className="pulse" /> ALGORAND TESTNET</div>
+          {authReady && (user ? <div className="account"><button className="account-button" onClick={() => setHistoryOpen(!historyOpen)}>{user.photoURL ? <img src={user.photoURL} alt="" referrerPolicy="no-referrer" /> : <span>{user.displayName?.[0] ?? "U"}</span>}<b>{user.displayName?.split(" ")[0] ?? "Account"}</b><i>{history.length}</i></button><button className="signout" onClick={logout}>SIGN OUT</button></div> : <button className="google-button" onClick={login}><span>G</span> SIGN IN WITH GOOGLE</button>)}
+        </div>
       </nav>
+
+      {historyOpen && user && <aside className="history-drawer" aria-label="Assessment history"><div className="history-head"><div><small>SIGNED IN AS</small><b>{user.email}</b></div><button onClick={() => setHistoryOpen(false)} aria-label="Close history">×</button></div><h2>Your assessments</h2>{history.length === 0 ? <p className="empty-history">Your completed assessments will appear here.</p> : history.map((item) => <div className="history-item" key={item.id}><button onClick={() => openSaved(item)}><b>{item.title}</b><span><em>{item.verdict}</em> · {item.score}/100</span><small>{item.createdAt?.toDate ? item.createdAt.toDate().toLocaleDateString() : "Just now"}</small></button><button className="delete-history" onClick={() => removeSaved(item.id)} aria-label={`Delete ${item.title}`}>×</button></div>)}</aside>}
 
       <section className="hero" id="top">
         <div className="eyebrow"><span>PS0404</span> ATOMIC MULTI-AGENT SERVICE ROUTER</div>
@@ -99,6 +159,8 @@ export default function Home() {
           {stage === "complete" && <Report title={title} />}
         </section>
       )}
+
+      {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice("")} aria-label="Dismiss">×</button></div>}
 
       <section className="principles" id="evidence">
         <div><span>01</span><h3>Pay for outcomes</h3><p>HTTP-native x402 payments unlock a complete assessment, not raw model tokens.</p></div>
