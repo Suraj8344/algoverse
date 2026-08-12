@@ -9,7 +9,20 @@ import { auth, db, googleProvider } from "../lib/firebase";
 type Stage = "idle" | "payment" | "running" | "complete";
 type AgentResult = { agent: string; score: number; confidence: string; finding: string; risks: string[]; sources: Array<{ title: string; url: string }> };
 type AssessmentResult = { agents: AgentResult[]; evidenceQuality: number; overall: number; verdict: string; model: string };
-type SavedAssessment = { id: string; title: string; idea: string; verdict: string; score: number; result?: AssessmentResult; createdAt?: { toDate(): Date } };
+type SavedAssessment = { id: string; title: string; idea: string; verdict: string; score: number; result?: AssessmentResult; createdAt?: { toDate(): Date } | string };
+
+const historyKey = (uid: string) => `veridex-history:${uid}`;
+function readLocalHistory(uid: string): SavedAssessment[] {
+  try { return JSON.parse(localStorage.getItem(historyKey(uid)) ?? "[]") as SavedAssessment[]; }
+  catch { return []; }
+}
+function writeLocalHistory(uid: string, items: SavedAssessment[]) {
+  localStorage.setItem(historyKey(uid), JSON.stringify(items.slice(0, 30)));
+}
+function savedDate(value: SavedAssessment["createdAt"]) {
+  if (typeof value === "string") return new Date(value);
+  return value?.toDate ? value.toDate() : new Date();
+}
 
 const evidence = [
   { agent: "Research", score: 78, confidence: "High", finding: "Growing demand for auditable pre-development validation workflows.", source: "Semantic Scholar", color: "cyan" },
@@ -45,10 +58,10 @@ export default function Home() {
     setUser(currentUser);
     setAuthReady(true);
     if (currentUser) {
-      await setDoc(doc(db, "users", currentUser.uid), {
+      try { await setDoc(doc(db, "users", currentUser.uid), {
         displayName: currentUser.displayName ?? "", email: currentUser.email ?? "",
         photoURL: currentUser.photoURL ?? "", lastSeenAt: serverTimestamp(),
-      }, { merge: true });
+      }, { merge: true }); } catch { /* Device history remains available without cloud rules. */ }
       await loadHistory(currentUser.uid);
     } else { setHistory([]); setHistoryOpen(false); }
   }), []);
@@ -70,16 +83,27 @@ export default function Home() {
     const save = async () => {
       const assessmentRef = doc(collection(db, "users", user.uid, "assessments"));
       if (!result) return;
-      await setDoc(assessmentRef, { title, idea, targetUsers, constraints, verdict: result.verdict, score: result.overall, result, createdAt: serverTimestamp() });
-      setSaved(true); setNotice("Assessment saved to your private history.");
-      await loadHistory(user.uid);
+      const localItem: SavedAssessment = { id: assessmentRef.id, title, idea, verdict: result.verdict, score: result.overall, result, createdAt: new Date().toISOString() };
+      const localItems = [localItem, ...readLocalHistory(user.uid).filter((item) => item.id !== localItem.id)];
+      writeLocalHistory(user.uid, localItems); setHistory(localItems); setSaved(true);
+      try {
+        await setDoc(assessmentRef, { title, idea, targetUsers, constraints, verdict: result.verdict, score: result.overall, result, createdAt: serverTimestamp() });
+        setNotice("Assessment saved to your private cloud history.");
+        await loadHistory(user.uid);
+      } catch { setNotice("Assessment saved on this device. Publish the supplied Firestore rules to enable account sync."); }
     };
     save().catch(() => setNotice("The report completed, but Firestore could not save it. Check your database rules."));
   }, [stage, user, saved, title, idea, targetUsers, constraints, result]);
 
   async function loadHistory(uid: string) {
-    const snapshot = await getDocs(query(collection(db, "users", uid, "assessments"), orderBy("createdAt", "desc")));
-    setHistory(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as SavedAssessment)));
+    const localItems = readLocalHistory(uid);
+    setHistory(localItems);
+    try {
+      const snapshot = await getDocs(query(collection(db, "users", uid, "assessments"), orderBy("createdAt", "desc")));
+      const cloudItems = snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as SavedAssessment));
+      const merged = [...cloudItems, ...localItems.filter((local) => !cloudItems.some((cloud) => cloud.id === local.id))];
+      setHistory(merged); writeLocalHistory(uid, merged);
+    } catch { /* Keep the local copy visible. */ }
   }
 
   async function login() {
@@ -92,8 +116,9 @@ export default function Home() {
   function openSaved(item: SavedAssessment) { setTitle(item.title); setIdea(item.idea); setResult(item.result ?? null); setStage(item.result ? "complete" : "idle"); setSaved(true); setHistoryOpen(false); }
   async function removeSaved(id: string) {
     if (!user) return;
-    await deleteDoc(doc(db, "users", user.uid, "assessments", id));
-    await loadHistory(user.uid);
+    try { await deleteDoc(doc(db, "users", user.uid, "assessments", id)); } catch { /* Remove local copy anyway. */ }
+    const remaining = history.filter((item) => item.id !== id);
+    writeLocalHistory(user.uid, remaining); setHistory(remaining);
   }
 
   function submit(event: FormEvent) {
@@ -130,7 +155,7 @@ export default function Home() {
         </div>
       </nav>
 
-      {historyOpen && user && <aside className="history-drawer" aria-label="Assessment history"><div className="history-head"><div><small>SIGNED IN AS</small><b>{user.email}</b></div><button onClick={() => setHistoryOpen(false)} aria-label="Close history">×</button></div><h2>Your assessments</h2>{history.length === 0 ? <p className="empty-history">Your completed assessments will appear here.</p> : history.map((item) => <div className="history-item" key={item.id}><button onClick={() => openSaved(item)}><b>{item.title}</b><span><em>{item.verdict}</em> · {item.score}/100</span><small>{item.createdAt?.toDate ? item.createdAt.toDate().toLocaleDateString() : "Just now"}</small></button><button className="delete-history" onClick={() => removeSaved(item.id)} aria-label={`Delete ${item.title}`}>×</button></div>)}</aside>}
+      {historyOpen && user && <aside className="history-drawer" aria-label="Assessment history"><div className="history-head"><div><small>SIGNED IN AS</small><b>{user.email}</b></div><button onClick={() => setHistoryOpen(false)} aria-label="Close history">×</button></div><h2>Your assessments</h2>{history.length === 0 ? <p className="empty-history">Your completed assessments will appear here.</p> : history.map((item) => <div className="history-item" key={item.id}><button onClick={() => openSaved(item)}><b>{item.title}</b><span><em>{item.verdict}</em> · {item.score}/100</span><small>{savedDate(item.createdAt).toLocaleDateString()}</small></button><button className="delete-history" onClick={() => removeSaved(item.id)} aria-label={`Delete ${item.title}`}>×</button></div>)}</aside>}
 
       <section className="hero" id="top">
         <div className="eyebrow"><span>PS0404</span> ATOMIC MULTI-AGENT SERVICE ROUTER</div>
@@ -178,7 +203,7 @@ export default function Home() {
 
       <section className="history-section" id="history">
         <div className="section-label"><span>02 / ASSESSMENT HISTORY</span><span>{user ? `${history.length} SAVED` : "ACCOUNT REQUIRED"}</span></div>
-        {!authReady ? <p className="history-loading">Loading your account…</p> : !user ? <div className="history-signin"><div><h2>Your decisions, always available.</h2><p>Sign in to securely save, revisit, and manage every innovation assessment.</p></div><button className="google-button" onClick={login}><span>G</span> SIGN IN WITH GOOGLE</button></div> : history.length === 0 ? <div className="history-empty"><span>00</span><div><h2>No assessments yet</h2><p>Complete your first evidence assessment and it will be saved here automatically.</p></div><a href="#assessment">START AN ASSESSMENT ↓</a></div> : <div className="history-grid">{history.map((item, index) => <article className="history-card" key={item.id}><div className="history-card-top"><span>{String(index + 1).padStart(2, "0")}</span><em className={`history-verdict ${item.verdict.toLowerCase()}`}>{item.verdict}</em></div><h3>{item.title}</h3><p>{item.idea}</p><div className="history-score"><strong>{item.score}</strong><span>/ 100<br />OVERALL SCORE</span></div><div className="history-card-actions"><button onClick={() => openSaved(item)}>OPEN REPORT ↗</button><button onClick={() => removeSaved(item.id)} aria-label={`Delete ${item.title}`}>DELETE</button></div><small>{item.createdAt?.toDate ? item.createdAt.toDate().toLocaleString() : "Saved just now"}</small></article>)}</div>}
+        {!authReady ? <p className="history-loading">Loading your account…</p> : !user ? <div className="history-signin"><div><h2>Your decisions, always available.</h2><p>Sign in to securely save, revisit, and manage every innovation assessment.</p></div><button className="google-button" onClick={login}><span>G</span> SIGN IN WITH GOOGLE</button></div> : history.length === 0 ? <div className="history-empty"><span>00</span><div><h2>No assessments yet</h2><p>Complete your first evidence assessment and it will be saved here automatically.</p></div><a href="#assessment">START AN ASSESSMENT ↓</a></div> : <div className="history-grid">{history.map((item, index) => <article className="history-card" key={item.id}><div className="history-card-top"><span>{String(index + 1).padStart(2, "0")}</span><em className={`history-verdict ${item.verdict.toLowerCase()}`}>{item.verdict}</em></div><h3>{item.title}</h3><p>{item.idea}</p><div className="history-score"><strong>{item.score}</strong><span>/ 100<br />OVERALL SCORE</span></div><div className="history-card-actions"><button onClick={() => openSaved(item)}>OPEN REPORT ↗</button><button onClick={() => removeSaved(item.id)} aria-label={`Delete ${item.title}`}>DELETE</button></div><small>{savedDate(item.createdAt).toLocaleString()}</small></article>)}</div>}
       </section>
 
       <section className="principles" id="evidence">
