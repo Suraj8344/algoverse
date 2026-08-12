@@ -7,7 +7,9 @@ import { collection, deleteDoc, doc, getDocs, orderBy, query, serverTimestamp, s
 import { auth, db, googleProvider } from "../lib/firebase";
 
 type Stage = "idle" | "payment" | "running" | "complete";
-type SavedAssessment = { id: string; title: string; idea: string; verdict: string; score: number; createdAt?: { toDate(): Date } };
+type AgentResult = { agent: string; score: number; confidence: string; finding: string; risks: string[]; sources: Array<{ title: string; url: string }> };
+type AssessmentResult = { agents: AgentResult[]; evidenceQuality: number; overall: number; verdict: string; model: string };
+type SavedAssessment = { id: string; title: string; idea: string; verdict: string; score: number; result?: AssessmentResult; createdAt?: { toDate(): Date } };
 
 const evidence = [
   { agent: "Research", score: 78, confidence: "High", finding: "Growing demand for auditable pre-development validation workflows.", source: "Semantic Scholar", color: "cyan" },
@@ -28,6 +30,9 @@ export default function Home() {
   const [progress, setProgress] = useState(0);
   const [idea, setIdea] = useState("");
   const [title, setTitle] = useState("");
+  const [targetUsers, setTargetUsers] = useState("");
+  const [constraints, setConstraints] = useState("");
+  const [result, setResult] = useState<AssessmentResult | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [history, setHistory] = useState<SavedAssessment[]>([]);
@@ -50,16 +55,7 @@ export default function Home() {
 
   useEffect(() => {
     if (stage !== "running") return;
-    const timer = window.setInterval(() => {
-      setProgress((value) => {
-        if (value >= 100) {
-          window.clearInterval(timer);
-          setStage("complete");
-          return 100;
-        }
-        return Math.min(value + 4, 100);
-      });
-    }, 90);
+    const timer = window.setInterval(() => setProgress((value) => Math.min(value + (value < 60 ? 3 : 1), 92)), 250);
     return () => window.clearInterval(timer);
   }, [stage]);
 
@@ -73,12 +69,13 @@ export default function Home() {
     if (stage !== "complete" || !user || saved) return;
     const save = async () => {
       const assessmentRef = doc(collection(db, "users", user.uid, "assessments"));
-      await setDoc(assessmentRef, { title, idea, verdict: "PROCEED", score: 76, createdAt: serverTimestamp(), evidence, activity });
+      if (!result) return;
+      await setDoc(assessmentRef, { title, idea, targetUsers, constraints, verdict: result.verdict, score: result.overall, result, createdAt: serverTimestamp() });
       setSaved(true); setNotice("Assessment saved to your private history.");
       await loadHistory(user.uid);
     };
     save().catch(() => setNotice("The report completed, but Firestore could not save it. Check your database rules."));
-  }, [stage, user, saved, title, idea]);
+  }, [stage, user, saved, title, idea, targetUsers, constraints, result]);
 
   async function loadHistory(uid: string) {
     const snapshot = await getDocs(query(collection(db, "users", uid, "assessments"), orderBy("createdAt", "desc")));
@@ -92,7 +89,7 @@ export default function Home() {
   }
 
   async function logout() { await signOut(auth); setStage("idle"); setNotice(""); }
-  function openSaved(item: SavedAssessment) { setTitle(item.title); setIdea(item.idea); setStage("complete"); setSaved(true); setHistoryOpen(false); }
+  function openSaved(item: SavedAssessment) { setTitle(item.title); setIdea(item.idea); setResult(item.result ?? null); setStage(item.result ? "complete" : "idle"); setSaved(true); setHistoryOpen(false); }
   async function removeSaved(id: string) {
     if (!user) return;
     await deleteDoc(doc(db, "users", user.uid, "assessments", id));
@@ -107,9 +104,19 @@ export default function Home() {
     setStage("payment");
   }
 
-  function approvePayment() {
+  async function approvePayment() {
     setProgress(0);
     setStage("running");
+    setNotice("");
+    try {
+      const response = await fetch("/api/assess", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, idea, targetUsers, constraints }) });
+      const data = await response.json() as AssessmentResult & { error?: string };
+      if (!response.ok) throw new Error(data.error || "Assessment failed");
+      setResult(data); setProgress(100); setStage("complete");
+    } catch (error) {
+      setStage("payment");
+      setNotice(error instanceof Error ? error.message : "Assessment failed. Please try again.");
+    }
   }
 
   return (
@@ -140,7 +147,7 @@ export default function Home() {
           <form className="idea-form" onSubmit={submit}>
             <label>PROJECT / IDEA TITLE<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Autonomous Innovation Router" required /></label>
             <label>PROBLEM & PROPOSED SOLUTION<textarea value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Describe the problem, your proposed solution, target users, and important constraints..." required /></label>
-            <div className="form-row"><label>TARGET USERS<input placeholder="Early-stage builders" /></label><label>CONSTRAINTS<input placeholder="Optional" /></label></div>
+            <div className="form-row"><label>TARGET USERS<input value={targetUsers} onChange={(e) => setTargetUsers(e.target.value)} placeholder="Early-stage builders" /></label><label>CONSTRAINTS<input value={constraints} onChange={(e) => setConstraints(e.target.value)} placeholder="Optional" /></label></div>
             <button className="primary" type="submit">{stage === "idle" ? "BEGIN EVIDENCE ASSESSMENT" : stage === "payment" ? "CONTINUE TO PAYMENT BELOW" : stage === "running" ? "ASSESSMENT IN PROGRESS" : "ASSESSMENT COMPLETE"} <span>↓</span></button>
             <p className="price-note">Protected by x402 · 0.10 USDC · Algorand TestNet</p>
           </form>
@@ -163,7 +170,7 @@ export default function Home() {
         <section className="run-card" ref={runPanelRef} aria-live="polite">
           {stage === "payment" && <div className="payment-state"><div><span className="tag">HTTP 402</span><h2>Payment required</h2><p>Approve 0.10 TestNet USDC to admit this assessment. The payment is verified and settled by the GoPlausible facilitator.</p></div><button className="wallet" onClick={approvePayment}>CONNECT & APPROVE <span>→</span></button></div>}
           {stage === "running" && <div className="running-state"><div className="run-top"><span>ASSESSMENT IN PROGRESS</span><b>{progress}%</b></div><div className="progress"><span style={{ width: `${progress}%` }} /></div><p>{progress < 28 ? "Verifying settlement and planning capabilities…" : progress < 72 ? "Wave 1 agents collecting and validating evidence…" : "Wave 2 resolving gaps and computing deterministic verdict…"}</p></div>}
-          {stage === "complete" && <Report title={title} />}
+          {stage === "complete" && result && <Report title={title} result={result} />}
         </section>
       )}
 
@@ -185,13 +192,13 @@ export default function Home() {
   );
 }
 
-function Report({ title }: { title: string }) {
+function Report({ title, result }: { title: string; result: AssessmentResult }) {
   return <div className="report">
-    <div className="report-head"><div><span className="tag green-tag">ASSESSMENT COMPLETE</span><h2>{title}</h2><p>Request VRX-0826-1042 · 14.8s total execution</p></div><div className="verdict"><small>DETERMINISTIC VERDICT</small><strong>PROCEED</strong><span>76 / 100</span></div></div>
+    <div className="report-head"><div><span className="tag green-tag">ASSESSMENT COMPLETE</span><h2>{title}</h2><p>Prompt-specific analysis · {result.model}</p></div><div className="verdict"><small>DETERMINISTIC VERDICT</small><strong>{result.verdict}</strong><span>{result.overall} / 100</span></div></div>
     <div className="report-grid">
-      {evidence.map((item) => <article key={item.agent}><div className="score"><span className={`agent-icon ${item.color}`}>{item.agent[0]}</span><b>{item.score}</b></div><h3>{item.agent}</h3><p>{item.finding}</p><div className="evidence-meta"><span>{item.confidence} confidence</span><span>{item.source} ↗</span></div></article>)}
+      {result.agents.map((item, index) => <article key={item.agent}><div className="score"><span className={`agent-icon ${index === 1 ? "violet" : index === 2 ? "green" : ""}`}>{item.agent[0]}</span><b>{item.score}</b></div><h3>{item.agent}</h3><p>{item.finding}</p>{item.risks.length > 0 && <p className="agent-risk"><b>Risk:</b> {item.risks[0]}</p>}<div className="evidence-meta"><span>{item.confidence} confidence</span><span>{item.sources.length} validated source{item.sources.length === 1 ? "" : "s"}</span></div>{item.sources.slice(0, 2).map((source) => <a className="source-link" key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title} ↗</a>)}</article>)}
     </div>
-    <div className="report-lower"><div><h3>WHY THIS VERDICT</h3><p>Strong technical feasibility and credible market signals outweigh moderate prior-art overlap. Proceed with a narrow prototype while differentiating the evidence-quality and paid-routing layers.</p><div className="risk"><b>KEY CONDITION</b><span>Validate willingness to pay with 5–10 early-stage teams before expanding service coverage.</span></div></div><div className="ledger"><h3>EXECUTION & SETTLEMENT</h3>{activity.map(([name, detail], index) => <div className="ledger-row" key={name}><span>{index + 1}</span><p><b>{name}</b><small>{detail}</small></p><i>✓</i></div>)}<div className="tx"><span>USER → ROUTER</span><code>TESTNET · TX pending explorer link</code></div><div className="tx"><span>ROUTER → RESEARCH</span><code>x402 · downstream settlement recorded</code></div></div></div>
+    <div className="report-lower"><div><h3>WHY THIS VERDICT</h3><p>The declared rubric combines market relevance (30%), novelty (30%), feasibility (30%), and evidence quality (10%). This idea scored {result.overall}, producing a {result.verdict} decision.</p><div className="risk"><b>EVIDENCE QUALITY</b><span>{result.evidenceQuality}/100. Sources appear only when the agent supplied a valid HTTP URL.</span></div></div><div className="ledger"><h3>EXECUTION SUMMARY</h3>{result.agents.map((item, index) => <div className="ledger-row" key={item.agent}><span>{index + 1}</span><p><b>{item.agent}</b><small>Prompt-specific output validated · score {item.score}</small></p><i>✓</i></div>)}<div className="ledger-row"><span>4</span><p><b>Decision</b><small>Weighted rubric applied — no model override</small></p><i>✓</i></div><div className="tx"><span>MODEL ROUTE</span><code>{result.model} · one free-tier request</code></div></div></div>
     <button className="secondary" onClick={() => window.print()}>EXPORT EVIDENCE REPORT</button>
   </div>;
 }
