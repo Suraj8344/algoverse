@@ -5,10 +5,12 @@ import type { User } from "firebase/auth";
 import { onAuthStateChanged, signInWithPopup, signOut } from "firebase/auth";
 import { collection, deleteDoc, doc, getDocs, orderBy, query, serverTimestamp, setDoc } from "firebase/firestore";
 import { auth, db, googleProvider } from "../lib/firebase";
+import { x402PeraFetch } from "../lib/x402-browser";
 
-type Stage = "idle" | "payment" | "running" | "complete";
+type Stage = "idle" | "payment" | "signing" | "running" | "complete";
 type AgentResult = { agent: string; score: number; confidence: string; finding: string; risks: string[]; sources: Array<{ title: string; url: string }>; model?: string };
-type AssessmentResult = { agents: AgentResult[]; evidenceQuality: number; overall: number; verdict: string; model: string; complete?: boolean };
+type PaymentReceipt = { success: boolean; transaction: string; network: string; payer?: string };
+type AssessmentResult = { agents: AgentResult[]; evidenceQuality: number; overall: number; verdict: string; model: string; complete?: boolean; payment?: PaymentReceipt };
 type SavedAssessment = { id: string; title: string; idea: string; verdict: string; score: number; result?: AssessmentResult; createdAt?: { toDate(): Date } | string };
 
 const historyKey = (uid: string) => `veridex-history:${uid}`;
@@ -135,11 +137,16 @@ export default function Home() {
   }
 
   async function approvePayment() {
-    setProgress(0);
-    setStage("running");
     setNotice("");
     try {
-      const response = await fetch("/api/assess", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, idea, targetUsers, constraints }) });
+      setProgress(0); setStage("signing");
+      const paymentRequest = x402PeraFetch(
+        "/api/assess",
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, idea, targetUsers, constraints }) },
+        () => setStage("running"),
+      );
+      const timeout = new Promise<Response>((_, reject) => window.setTimeout(() => reject(new Error("Pera did not respond. Open Pera Wallet, approve the TestNet request, then try again.")), 120000));
+      const response = await Promise.race([paymentRequest, timeout]);
       const data = await response.json() as AssessmentResult & { error?: string };
       if (!response.ok) throw new Error(data.error || "Assessment failed");
       setResult(data); setProgress(100); setStage("complete");
@@ -178,7 +185,7 @@ export default function Home() {
             <label>PROJECT / IDEA TITLE<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Autonomous Innovation Router" required /></label>
             <label>PROBLEM & PROPOSED SOLUTION<textarea value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Describe the problem, your proposed solution, target users, and important constraints..." minLength={80} required /></label>
             <div className="form-row"><label>TARGET USERS<input value={targetUsers} onChange={(e) => setTargetUsers(e.target.value)} placeholder="Early-stage builders" /></label><label>CONSTRAINTS<input value={constraints} onChange={(e) => setConstraints(e.target.value)} placeholder="Optional" /></label></div>
-            <button className="primary" type="submit">{stage === "idle" ? "BEGIN EVIDENCE ASSESSMENT" : stage === "payment" ? "CONTINUE TO PAYMENT BELOW" : stage === "running" ? "ASSESSMENT IN PROGRESS" : "ASSESSMENT COMPLETE"} <span>↓</span></button>
+            <button className="primary" type="submit">{stage === "idle" ? "BEGIN EVIDENCE ASSESSMENT" : stage === "payment" ? "CONTINUE TO PAYMENT BELOW" : stage === "signing" ? "WAITING FOR PERA APPROVAL" : stage === "running" ? "ASSESSMENT IN PROGRESS" : "ASSESSMENT COMPLETE"} <span>↓</span></button>
             <p className="price-note">Protected by x402 · 0.10 USDC · Algorand TestNet</p>
           </form>
 
@@ -198,7 +205,8 @@ export default function Home() {
 
       {stage !== "idle" && (
         <section className="run-card" ref={runPanelRef} aria-live="polite">
-          {stage === "payment" && <div className="payment-state"><div><span className="tag">HTTP 402</span><h2>Payment required</h2><p>Scan the QR with a compatible Algorand wallet, or continue on this device. This TestNet payment admits the assessment through the GoPlausible facilitator.</p><button className="wallet" onClick={approvePayment}>CONNECT & APPROVE <span>→</span></button></div><div className="qr-box"><img src={`https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent("algorand://EUQKDE44SYND6VZXDGZLEYQJOSHDMLGMP3WP6L5ORIUWPCU6RTOBJ355KY?amount=100000&asset=USDC&network=testnet")}`} alt="QR code for the 0.10 TestNet USDC payment" /><b>SCAN WITH ALGORAND WALLET</b><small>0.10 USDC · TESTNET</small></div></div>}
+          {stage === "payment" && <div className="payment-state"><div><span className="tag">HTTP 402 · x402</span><h2>Payment required</h2><p>Any user can pay. Click below, then let the payer scan the fresh Pera connection QR and approve exactly 0.10 TestNet USDC. The payment goes to the configured Veridex recipient and unlocks this assessment automatically.</p><button className="wallet" onClick={approvePayment}>OPEN PAYER CONNECTION <span>→</span></button></div><div className="qr-box"><b>PAYER WALLET CONNECTION</b><p>1. Click Open Payer Connection<br />2. Scan the Pera pop-up QR using the wallet that will pay<br />3. Approve the requested transaction<br />4. Keep this page open for confirmation</p><small>Do not send a separate manual transfer · ASA 10458941</small></div></div>}
+          {stage === "signing" && <div className="running-state"><div className="run-top"><span>WAITING FOR PERA WALLET</span><b>PAYMENT NOT YET SIGNED</b></div><p>Open Pera Wallet on your phone and approve the TestNet transaction. Veridex will not start any agents until GoPlausible verifies and settles the signed payment.</p><button className="secondary" onClick={() => setStage("payment")}>CANCEL AND RETRY</button></div>}
           {stage === "running" && <div className="running-state"><div className="run-top"><span>ASSESSMENT IN PROGRESS</span><b>{progress}%</b></div><div className="progress"><span style={{ width: `${progress}%` }} /></div><p>{progress < 28 ? "Verifying settlement and planning capabilities…" : progress < 72 ? "Wave 1 agents collecting and validating evidence…" : "Wave 2 resolving gaps and computing deterministic verdict…"}</p></div>}
           {stage === "complete" && result && <Report title={title} result={result} />}
         </section>
@@ -229,6 +237,7 @@ function Report({ title, result }: { title: string; result: AssessmentResult }) 
       {result.agents.map((item, index) => <article key={item.agent}><div className="score"><span className={`agent-icon ${index === 1 ? "violet" : index === 2 ? "green" : ""}`}>{item.agent[0]}</span><b>{item.score}</b></div><h3>{item.agent}</h3>{item.model && <small className="agent-model">{item.model}</small>}<p>{item.finding}</p>{item.risks.length > 0 && <p className="agent-risk"><b>Risk:</b> {item.risks[0]}</p>}<div className="evidence-meta"><span>{item.confidence} confidence</span><span>{item.sources.length} validated source{item.sources.length === 1 ? "" : "s"}</span></div>{item.sources.slice(0, 4).map((source) => <a className="source-link" key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title} ↗</a>)}</article>)}
     </div>
     <div className="report-lower"><div><h3>WHY THIS VERDICT</h3><p>{result.complete === false ? "At least one specialist model did not return a valid analysis. Veridex withheld the score and verdict instead of presenting fallback numbers as evidence." : `The declared rubric combines market relevance (30%), novelty (30%), feasibility (30%), and evidence quality (10%). This idea scored ${result.overall}, producing a ${result.verdict} decision.`}</p><div className="risk"><b>EVIDENCE QUALITY</b><span>{result.evidenceQuality}/100. Citations are restricted to evidence retrieved from scholarly indexes, DOI records, and the patent-search trail.</span></div></div><div className="ledger"><h3>EXECUTION SUMMARY</h3>{result.agents.map((item, index) => <div className="ledger-row" key={item.agent}><span>{index + 1}</span><p><b>{item.agent}</b><small>{item.model?.includes("(failed)") ? "Specialist unavailable · no score accepted" : `Prompt-specific output validated · score ${item.score}`}</small></p><i>{item.model?.includes("(failed)") ? "!" : "✓"}</i></div>)}<div className="ledger-row"><span>4</span><p><b>Decision</b><small>{result.complete === false ? "Withheld until all specialists complete" : "Weighted rubric applied — no model override"}</small></p><i>{result.complete === false ? "!" : "✓"}</i></div><div className="tx"><span>MODEL ROUTE</span><code>{result.model} · three free-tier requests</code></div></div></div>
+    {result.payment?.success && <div className="tx"><span>SETTLED x402 PAYMENT</span><code>{result.payment.transaction} · {result.payment.network}{result.payment.payer ? ` · payer ${result.payment.payer}` : ""}</code></div>}
     <button className="secondary" onClick={() => window.print()}>EXPORT EVIDENCE REPORT</button>
   </div>;
 }
