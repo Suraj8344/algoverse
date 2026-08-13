@@ -67,6 +67,11 @@ export default function Home() {
   }), []);
 
   useEffect(() => {
+    const fallback = window.setTimeout(() => setAuthReady(true), 1800);
+    return () => window.clearTimeout(fallback);
+  }, []);
+
+  useEffect(() => {
     if (stage !== "running") return;
     const timer = window.setInterval(() => setProgress((value) => Math.min(value + (value < 60 ? 3 : 1), 92)), 250);
     return () => window.clearInterval(timer);
@@ -109,7 +114,7 @@ export default function Home() {
   async function login() {
     setNotice("");
     try { await signInWithPopup(auth, googleProvider); }
-    catch { setNotice("Google sign-in was cancelled or blocked. Allow pop-ups and try again."); }
+    catch (error) { setNotice(error instanceof Error ? `Google sign-in failed: ${error.message}` : "Google sign-in was cancelled or blocked. Allow pop-ups and try again."); }
   }
 
   async function logout() { await signOut(auth); setStage("idle"); setNotice(""); }
@@ -151,7 +156,7 @@ export default function Home() {
         <div className="nav-center"><a href="#assessment">Assessment</a><a href="#history">History</a><a href="#registry">Service registry</a><a href="#evidence">Evidence</a></div>
         <div className="nav-actions">
           <div className="network"><span className="pulse" /> ALGORAND TESTNET</div>
-          {authReady && (user ? <div className="account"><button className="account-button" onClick={() => setHistoryOpen(!historyOpen)}>{user.photoURL ? <img src={user.photoURL} alt="" referrerPolicy="no-referrer" /> : <span>{user.displayName?.[0] ?? "U"}</span>}<b>{user.displayName?.split(" ")[0] ?? "Account"}</b><i>{history.length}</i></button><button className="signout" onClick={logout}>SIGN OUT</button></div> : <button className="google-button" onClick={login}><span>G</span> SIGN IN WITH GOOGLE</button>)}
+          {user ? <div className="account"><button className="account-button" onClick={() => setHistoryOpen(!historyOpen)}>{user.photoURL ? <img src={user.photoURL} alt="" referrerPolicy="no-referrer" /> : <span>{user.displayName?.[0] ?? "U"}</span>}<b>{user.displayName?.split(" ")[0] ?? "Account"}</b><i>{history.length}</i></button><button className="signout" onClick={logout}>SIGN OUT</button></div> : <button className="google-button" onClick={login} disabled={!authReady}><span>G</span> {authReady ? "SIGN IN WITH GOOGLE" : "LOADING SIGN IN…"}</button>}
         </div>
       </nav>
 
@@ -193,7 +198,7 @@ export default function Home() {
 
       {stage !== "idle" && (
         <section className="run-card" ref={runPanelRef} aria-live="polite">
-          {stage === "payment" && <div className="payment-state"><div><span className="tag">HTTP 402</span><h2>Payment required</h2><p>Approve 0.10 TestNet USDC to admit this assessment. The payment is verified and settled by the GoPlausible facilitator.</p></div><button className="wallet" onClick={approvePayment}>CONNECT & APPROVE <span>→</span></button></div>}
+          {stage === "payment" && <div className="payment-state"><div><span className="tag">HTTP 402</span><h2>Payment required</h2><p>Scan the QR with a compatible Algorand wallet, or continue on this device. This TestNet payment admits the assessment through the GoPlausible facilitator.</p><button className="wallet" onClick={approvePayment}>CONNECT & APPROVE <span>→</span></button></div><div className="qr-box"><img src={`https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent("algorand://EUQKDE44SYND6VZXDGZLEYQJOSHDMLGMP3WP6L5ORIUWPCU6RTOBJ355KY?amount=100000&asset=USDC&network=testnet")}`} alt="QR code for the 0.10 TestNet USDC payment" /><b>SCAN WITH ALGORAND WALLET</b><small>0.10 USDC · TESTNET</small></div></div>}
           {stage === "running" && <div className="running-state"><div className="run-top"><span>ASSESSMENT IN PROGRESS</span><b>{progress}%</b></div><div className="progress"><span style={{ width: `${progress}%` }} /></div><p>{progress < 28 ? "Verifying settlement and planning capabilities…" : progress < 72 ? "Wave 1 agents collecting and validating evidence…" : "Wave 2 resolving gaps and computing deterministic verdict…"}</p></div>}
           {stage === "complete" && result && <Report title={title} result={result} />}
         </section>
